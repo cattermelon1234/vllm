@@ -49,6 +49,12 @@ steps:
   device: l4
   num_devices: 2
   source_file_dependencies:
+  - vllm/v1/core/sched/length_aware_scheduler.py
+  - vllm/v1/worker/length_predictor.py
+  - vllm/v1/worker/gpu/
+  - vllm/v1/request.py
+  - vllm/v1/outputs.py
+  - tests/v1/core/test_scheduler_e2e.py
   - vllm/model_executor/model_loader/sharded_state_loader.py
   - vllm/model_executor/models/
   - vllm/v1/worker/gpu/model_states/default.py
@@ -57,6 +63,7 @@ steps:
   - tests/model_executor/model_loader/test_sharded_state_loader.py
   - tests/models/
   commands:
+  - VLLM_TEST_LENGTH_AWARE_TP=2 VLLM_WORKER_MULTIPROC_METHOD=spawn pytest -v -s v1/core/test_scheduler_e2e.py -k length_aware
   - TARGET_TEST_SUITE=L4 pytest basic_correctness/ -v -s -m 'distributed(num_gpus=2)'
   - CUDA_VISIBLE_DEVICES=0,1 pytest -v -s model_executor/model_loader/test_sharded_state_loader.py -m '(not slow_test)'
   - pytest models/transformers/test_backend.py -v -s -m 'distributed(num_gpus=2)'

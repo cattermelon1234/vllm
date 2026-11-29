@@ -126,11 +126,15 @@ class AsyncOutput(AsyncModelRunnerOutput):
         pending_aux_output: "PendingAuxOutput | None",
         num_drafted_tokens_per_req: torch.Tensor | None = None,
         num_verified_tokens_per_req: torch.Tensor | None = None,
+        prediction_req_ids: list[str] | None = None,
+        predictions: torch.Tensor | None = None,
     ):
         # NOTE(woosuk): We must retain references to the GPU tensors,
         # as the copy operations are performed on a different CUDA stream than
         # the one where the tensors were created.
         self.model_runner_output = model_runner_output
+        self.prediction_req_ids = prediction_req_ids or []
+        self.predictions = predictions
         self.sampler_output = sampler_output
         self.num_sampled_tokens = num_sampled_tokens
         self.pending_aux_output = pending_aux_output
@@ -157,6 +161,9 @@ class AsyncOutput(AsyncModelRunnerOutput):
             if sampler_output.num_nans is not None:
                 self.num_nans = async_copy_to_np(sampler_output.num_nans)
             self.num_sampled_tokens_np = async_copy_to_np(num_sampled_tokens)
+            self.predictions_np = (
+                async_copy_to_np(predictions) if predictions is not None else None
+            )
             self.num_drafted_tokens_per_req_np = (
                 async_copy_to_np(num_drafted_tokens_per_req)
                 if num_drafted_tokens_per_req is not None
@@ -191,6 +198,11 @@ class AsyncOutput(AsyncModelRunnerOutput):
 
     def get_output(self) -> ModelRunnerOutput:
         self.copy_event.synchronize()
+
+        if self.predictions_np is not None:
+            self.model_runner_output.predicted_total_output_tokens = dict(
+                zip(self.prediction_req_ids, self.predictions_np.tolist())
+            )
 
         # NOTE(woosuk): The following code is to ensure compatibility with
         # the existing model runner.

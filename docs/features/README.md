@@ -1,5 +1,7 @@
 # Features
 
+- [Length-aware lease scheduling](length_aware_scheduling.md)
+
 ## KV Cache Offloading
 
 - [UMBPStoreConnector](umbp_store_connector_usage.md)
