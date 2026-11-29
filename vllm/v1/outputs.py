@@ -326,6 +326,9 @@ class ModelRunnerOutput:
     # Iterations whose GPU timing has completed; see IterationTimer.
     iteration_records: list[SchedulerIterationDetails] = field(default_factory=list)
 
+    # Prompt-end estimates, excluding prompt tokens; populated only when enabled.
+    predicted_total_output_tokens: dict[str, float] = field(default_factory=dict)
+
     @staticmethod
     def with_kv_conn_output_only(
         kv_connector_output: KVConnectorOutput | None,

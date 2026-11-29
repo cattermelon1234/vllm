@@ -100,6 +100,7 @@ def create_scheduler(
     speculative_config: SpeculativeConfig | None = None,
     encoder_cache_size: int | None = None,
     enable_logging_iteration_details: bool = False,
+    additional_config: dict | None = None,
 ) -> Scheduler | AsyncScheduler:
     """Create scheduler under test.
 
@@ -217,6 +218,7 @@ def create_scheduler(
         diffusion_config = DiffusionConfig(canvas_length=diffusion_canvas_length)
 
     vllm_config = VllmConfig(
+        additional_config=additional_config or {},
         scheduler_config=scheduler_config,
         model_config=model_config,
         cache_config=cache_config,

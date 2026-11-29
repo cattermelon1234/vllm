@@ -88,6 +88,8 @@ class Request:
         self.request_id = request_id
         self.client_index = client_index
         self.priority = priority
+        self.predicted_total_output_tokens: int | None = None
+        self.lease_decode_steps = 0
         self.sampling_params = sampling_params
         self.pooling_params = pooling_params
         self.lora_request = lora_request

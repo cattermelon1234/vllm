@@ -69,6 +69,7 @@ from vllm.v1.core.sched.diffusion_scheduler import (
     diffusion_canvas_width,
 )
 from vllm.v1.core.sched.interface import PauseState
+from vllm.v1.core.sched.length_aware_scheduler import LengthAwareScheduler
 from vllm.v1.core.sched.output import CachedRequestData, SchedulerOutput
 from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.core.single_type_kv_cache_manager import (
@@ -10005,3 +10006,64 @@ def test_ec_eviction_published_when_no_tokens_are_scheduled():
     assert [call.args[0].events for call in publisher.publish.call_args_list] == [
         [ECRemoved(mm_hashes=["cached"], medium="GPU")]
     ]
+
+
+@pytest.mark.parametrize("replacement", ["unseen", "shorter", "longer"])
+def test_length_aware_lease_protects_decode_then_reconsiders(replacement):
+    """Only completed decode work earns lease service; probes can replace expiry."""
+    scheduler = create_scheduler(
+        model="vllm/tiny-random-LlamaForCausalLM",
+        max_num_seqs=1,
+        scheduler_cls=LengthAwareScheduler,
+        additional_config={
+            "length_aware_scheduler": {
+                "lease_iterations": 2,
+                "predictor_checkpoint": "unused.safetensors",
+            }
+        },
+    )
+    incumbent, candidate = create_requests(
+        num_requests=2,
+        num_tokens=4,
+        max_tokens=32,
+        ignore_eos=True,
+    )
+    scheduler.add_request(incumbent)
+
+    def complete(output, prediction=None):
+        scheduler.update_from_output(
+            output,
+            ModelRunnerOutput(
+                req_ids=list(output.num_scheduled_tokens),
+                sampled_token_ids=[[42] for _ in output.num_scheduled_tokens],
+                predicted_total_output_tokens=prediction or {},
+            ),
+        )
+
+    complete(scheduler.schedule(), {incumbent.request_id: 16.0})
+    assert incumbent.lease_decode_steps == 0
+    if replacement != "unseen":
+        candidate.predicted_total_output_tokens = 4 if replacement == "shorter" else 32
+    scheduler.add_request(candidate)
+    for step in range(2):
+        output = scheduler.schedule()
+        assert list(output.num_scheduled_tokens) == [incumbent.request_id]
+        complete(output)
+        assert incumbent.lease_decode_steps == step + 1
+    output = scheduler.schedule()
+    if replacement == "longer":
+        assert not output.preempted_req_ids
+        assert list(output.num_scheduled_tokens) == [incumbent.request_id]
+        assert incumbent.lease_decode_steps == 0
+    else:
+        assert output.preempted_req_ids is not None
+        assert incumbent.request_id in output.preempted_req_ids
+        assert list(output.num_scheduled_tokens) == [candidate.request_id]
+        assert incumbent.predicted_total_output_tokens == 16
+        complete(output, {candidate.request_id: 4.0})
+        scheduler.finish_requests(candidate.request_id, RequestStatus.FINISHED_ABORTED)
+        output = scheduler.schedule()
+        assert list(output.num_scheduled_tokens) == [incumbent.request_id]
+        complete(output, {incumbent.request_id: 1.0})
+        assert incumbent.predicted_total_output_tokens == 16
+        assert incumbent.lease_decode_steps == 0
