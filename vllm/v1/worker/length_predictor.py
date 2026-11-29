@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Opt-in prompt-hidden-state length prediction and checkpoint loading."""
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import torch
+from safetensors import safe_open
+from safetensors.torch import load_file
+from torch import nn
+
+if TYPE_CHECKING:
+    from vllm.config import VllmConfig
+    from vllm.v1.worker.gpu.input_batch import InputBatch
+
+
+@dataclass(frozen=True)
+class LengthPredictorConfig:
+    predictor_checkpoint: str
+    lease_iterations: int = 8
+
+    @classmethod
+    def from_vllm_config(cls, config: "VllmConfig") -> "LengthPredictorConfig | None":
+        if not isinstance(config.additional_config, dict):
+            return None
+        raw = config.additional_config.get("length_aware_scheduler")
+        if raw is None:
+            return None
+        result = cls(**raw)
+        if type(result.lease_iterations) is not int or result.lease_iterations <= 0:
+            raise ValueError("lease_iterations must be a positive integer")
+        if (
+            not isinstance(result.predictor_checkpoint, str)
+            or not result.predictor_checkpoint
+        ):
+            raise ValueError("predictor_checkpoint must be a local safetensors path")
+        parallel = config.parallel_config
+        if (
+            config.scheduler_config.async_scheduling
+            or config.scheduler_config.policy != "fcfs"
+            or config.scheduler_config.cache_aware_admission_window != 0
+            or parallel.pipeline_parallel_size != 1
+            or parallel.prefill_context_parallel_size != 1
+            or parallel.decode_context_parallel_size != 1
+            or config.speculative_config is not None
+            or config.lora_config is not None
+            or config.kv_transfer_config is not None
+            or config.ec_transfer_config is not None
+            or config.cache_config.kv_offloading_size is not None
+            or config.model_config.hf_config.model_type != "llama"
+            or config.model_config.runner_type != "generate"
+        ):
+            raise ValueError(
+                "Length-aware scheduling requires synchronous Llama text generation, "
+                "FCFS policy, and no PP/CP, speculation, LoRA, or KV transfer/offload"
+            )
+        return result
+
+
+class LengthPredictor(nn.Module):
+    """Predict total output tokens from the last normalized prompt hidden state."""
+
+    def __init__(self, hidden_size: int, mlp_hidden_size: int):
+        super().__init__()
+        self.layers = nn.Sequential(
+            nn.Linear(hidden_size, mlp_hidden_size),
+            nn.ReLU(),
+            nn.Linear(mlp_hidden_size, 1),
+        )
+        self.predicted_req_ids: set[str] = set()
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        return self.layers(hidden_states.float()).squeeze(-1)
+
+    @classmethod
+    def load(
+        cls, path: str, hidden_size: int, device: torch.device
+    ) -> "LengthPredictor":
+        with safe_open(path, framework="pt", device="cpu") as checkpoint:
+            metadata = checkpoint.metadata() or {}
+            if metadata.get("contract_version") != "1":
+                raise ValueError("Unsupported length predictor contract_version")
+            if int(metadata.get("hidden_size", "0")) != hidden_size:
+                raise ValueError("Length predictor hidden_size differs from the model")
+            width = int(metadata.get("mlp_hidden_size", "0"))
+            if not 0 < width <= hidden_size:
+                raise ValueError("mlp_hidden_size must be between 1 and hidden_size")
+            expected = {
+                "layers.0.weight": [width, hidden_size],
+                "layers.0.bias": [width],
+                "layers.2.weight": [1, width],
+                "layers.2.bias": [1],
+            }
+            if set(checkpoint.keys()) != set(expected):
+                raise ValueError("Unexpected length predictor checkpoint keys")
+            for key, shape in expected.items():
+                if checkpoint.get_slice(key).get_shape() != shape:
+                    raise ValueError(f"Invalid length predictor tensor shape: {key}")
+        predictor = cls(hidden_size, width).float()
+        predictor.load_state_dict(load_file(path), strict=True)
+        return predictor.to(device).eval().requires_grad_(False)
+
+    @torch.inference_mode()
+    def predict_prompt_ends(
+        self, hidden_states: torch.Tensor, batch: "InputBatch", prompt_lens
+    ) -> tuple[list[str], torch.Tensor | None]:
+        req_ids, positions = [], []
+        for i, req_id in enumerate(batch.req_ids):
+            if req_id in self.predicted_req_ids:
+                continue
+            prompt_len = int(prompt_lens[batch.idx_mapping_np[i]])
+            computed = int(batch.num_computed_tokens_np[i])
+            if computed < prompt_len <= computed + batch.num_scheduled_tokens[i]:
+                req_ids.append(req_id)
+                positions.append(
+                    int(batch.query_start_loc_np[i]) + prompt_len - computed - 1
+                )
+        if not positions:
+            return [], None
+        indices = torch.tensor(positions, device=hidden_states.device)
+        self.predicted_req_ids.update(req_ids)
+        return req_ids, self(hidden_states[indices])
+
+
+def load_length_predictor(
+    config: "VllmConfig", device: torch.device
+) -> LengthPredictor | None:
+    predictor_config = LengthPredictorConfig.from_vllm_config(config)
+    if predictor_config is None:
+        return None
+    return LengthPredictor.load(
+        predictor_config.predictor_checkpoint,
+        config.model_config.get_hidden_size(),
+        device,
+    )

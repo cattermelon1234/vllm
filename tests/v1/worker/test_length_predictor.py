@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""The predictor loads data-only weights and returns output-token estimates."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+import torch
+from safetensors.torch import save_file
+
+from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
+from vllm.v1.worker.length_predictor import LengthPredictor
+
+
+def test_checkpoint_predicts_total_tokens(tmp_path):
+    predictor = LengthPredictor(4, 2)
+    with torch.no_grad():
+        for parameter in predictor.parameters():
+            parameter.zero_()
+        predictor.layers[2].bias.fill_(12)
+    path = str(tmp_path / "predictor.safetensors")
+    save_file(
+        predictor.state_dict(),
+        path,
+        metadata={"contract_version": "1", "hidden_size": "4", "mlp_hidden_size": "2"},
+    )
+    loaded = LengthPredictor.load(path, 4, torch.device("cpu"))
+    assert torch.equal(loaded(torch.ones(3, 4)), torch.full((3,), 12.0))
+    assert not loaded.training
+    assert all(not p.requires_grad for p in loaded.parameters())
+    with pytest.raises(ValueError, match="hidden_size"):
+        LengthPredictor.load(path, 8, torch.device("cpu"))
+
+
+def test_checkpoint_rejects_wrong_shapes_before_loading(tmp_path):
+    predictor = LengthPredictor(4, 2)
+    path = str(tmp_path / "bad.safetensors")
+    save_file(
+        predictor.state_dict(),
+        path,
+        metadata={"contract_version": "1", "hidden_size": "4", "mlp_hidden_size": "3"},
+    )
+    with pytest.raises(ValueError, match="tensor shape"):
+        LengthPredictor.load(path, 4, torch.device("cpu"))
+
+
+def test_prompt_end_selection_preserves_request_identity_and_skips_recomputation():
+    """Only completed prompts predict, using request slots rather than batch order."""
+    predictor = LengthPredictor(4, 1).eval()
+    with torch.no_grad():
+        for parameter in predictor.parameters():
+            parameter.zero_()
+        predictor.layers[0].weight[0, 0] = 1
+        predictor.layers[2].weight[0, 0] = 1
+    batch = InputBatch.make_dummy(2, 4, InputBuffers(2, 4, torch.device("cpu")))
+    batch = replace(
+        batch,
+        idx_mapping_np=np.array([1, 0]),
+        num_computed_tokens_np=np.array([1, 0]),
+    )
+    hidden = torch.arange(16, dtype=torch.float32).reshape(4, 4)
+    prompts = np.array([4, 3])
+    req_ids, values = predictor.predict_prompt_ends(hidden, batch, prompts)
+    assert req_ids == [batch.req_ids[0]]
+    assert values is not None
+    assert torch.equal(values, torch.tensor([4.0]))
+    # The same original prompt can be replayed after preemption.
+    assert predictor.predict_prompt_ends(hidden, batch, prompts) == ([], None)
+    next_batch = replace(batch, num_computed_tokens_np=np.array([3, 2]))
+    req_ids, values = predictor.predict_prompt_ends(hidden, next_batch, prompts)
+    assert req_ids == [batch.req_ids[1]]
+    assert values is not None
+    assert torch.equal(values, torch.tensor([12.0]))
