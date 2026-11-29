@@ -1,6 +1,7 @@
 # Features
 
 - [Length-aware lease scheduling](length_aware_scheduling.md)
+- [Collecting length-prediction features](length_feature_collection.md)
 
 ## KV Cache Offloading
 

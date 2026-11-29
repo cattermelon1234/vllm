@@ -12,6 +12,64 @@ MODEL = "vllm/tiny-random-LlamaForCausalLM"
 PROMPT = "Hello my name is Robert and I"
 
 
+def test_prompt_features_join_generation_without_custom_scheduler(
+    tmp_path, vllm_runner
+):
+    """Collect normalized prompt states and labels through the real LLM path."""
+    import json
+
+    import torch
+    from safetensors.torch import load_file
+
+    directory = tmp_path / "features"
+    with vllm_runner(
+        MODEL,
+        enforce_eager=True,
+        async_scheduling=False,
+        enable_prefix_caching=False,
+        enable_chunked_prefill=False,
+        max_model_len=128,
+        max_num_batched_tokens=128,
+        max_num_seqs=2,
+        worker_extension_cls="vllm.length_aware.collection.CollectionWorkerExtension",
+        additional_config={
+            "length_feature_collection": {
+                "output_dir": str(directory),
+                "include_all_tokens": True,
+            }
+        },
+    ) as engine:
+        params = [
+            SamplingParams(
+                temperature=0,
+                max_tokens=4,
+                ignore_eos=True,
+                extra_args={"length_aware_example_id": key},
+            )
+            for key in ("first", "second")
+        ]
+        outputs = engine.llm.generate([PROMPT, "A tree"], params, use_tqdm=False)
+        engine.collective_rpc("flush_length_features")
+        rows = {
+            row["example_id"]: row
+            for row in (
+                json.loads(line)
+                for line in (directory / "index.jsonl").read_text().splitlines()
+            )
+        }
+        assert set(rows) == {"first", "second"}
+        for key, output in zip(("first", "second"), outputs):
+            assert len(output.outputs[0].token_ids) == 4
+            row = rows[key]
+            assert row["prompt_token_count"] == len(output.prompt_token_ids)
+            data = load_file(str(directory / row["feature_shard"]))
+            index = row["feature_row"]
+            start, end = data["token_offsets"][index : index + 2].tolist()
+            states = data["all_tokens"][start:end]
+            assert torch.equal(data["last_token"][index], states[-1])
+            assert torch.equal(data["mean_pool"][index], states.float().mean(0).half())
+
+
 @pytest.mark.parametrize(
     "tensor_parallel_size", [int(os.environ.get("VLLM_TEST_LENGTH_AWARE_TP", "1"))]
 )

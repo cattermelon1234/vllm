@@ -52,6 +52,10 @@ from vllm.distributed.parallel_state import (
     single_pp_stage,
 )
 from vllm.forward_context import BatchDescriptor, set_forward_context
+from vllm.length_aware.collection import (
+    PromptFeatureCollector,
+    create_feature_collector,
+)
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe.all2all_utils import get_ep_all2all_manager
 from vllm.model_executor.layers.mamba.ops.ssu_dispatch import (
@@ -211,6 +215,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
         self.vllm_config = vllm_config
         self.length_predictor: LengthPredictor | None = None
+        self.length_feature_collector: PromptFeatureCollector | None = None
         self.model_config = vllm_config.model_config
         self.cache_config = vllm_config.cache_config
         self.compilation_config = vllm_config.compilation_config
@@ -430,6 +435,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 )
             log_layer_backends(self.model, self.vllm_config.model_config)
             self.length_predictor = load_length_predictor(self.vllm_config, self.device)
+            self.length_feature_collector = create_feature_collector(self.vllm_config)
             if self.lora_config:
                 self.model = self.load_lora_model(
                     self.model, self.vllm_config, self.device
@@ -1877,6 +1883,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         randomize_inputs: bool = False,
     ) -> ModelRunnerOutput | IntermediateTensors | None:
         if not dummy_run:
+            if self.length_feature_collector is not None:
+                self.length_feature_collector.begin_step(scheduler_output)
             if self.length_predictor is not None:
                 self.length_predictor.predicted_req_ids.difference_update(
                     scheduler_output.finished_req_ids
@@ -2334,6 +2342,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 self.pcp_manager.restore_for_sampling(hidden_states, aux_hidden_states)
             )
 
+        if self.length_feature_collector is not None:
+            self.length_feature_collector.capture(hidden_states, input_batch)
+
         prediction_req_ids: list[str] = []
         predictions: torch.Tensor | None = None
         if self.length_predictor is not None:
@@ -2619,7 +2630,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         # cuBLAS workspaces created during capture would keep the graph pool alive.
         if current_platform.is_cuda():
             torch._C._cuda_clearCublasWorkspaces()
-        torch.accelerator.empty_cache()
+        try:
+            if self.length_feature_collector is not None:
+                self.length_feature_collector.close()
+        finally:
+            torch.accelerator.empty_cache()
         logger.debug("Cleaned up model weights, KV caches, and workspace")
 
     ########### EPLB methods start ###########
