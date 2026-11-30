@@ -3,7 +3,7 @@
 """Opt-in prompt-hidden-state length prediction and checkpoint loading."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import torch
 from safetensors import safe_open
@@ -17,8 +17,12 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class LengthPredictorConfig:
-    predictor_checkpoint: str
+    predictor_checkpoint: str | None = None
     lease_iterations: int = 8
+    oracle_accuracy: float | None = None
+    oracle_seed: int = 0
+    oracle_timing: Literal["prefill", "arrival"] = "prefill"
+    oracle_length_file: str | None = None
 
     @classmethod
     def from_vllm_config(cls, config: "VllmConfig") -> "LengthPredictorConfig | None":
@@ -30,11 +34,36 @@ class LengthPredictorConfig:
         result = cls(**raw)
         if type(result.lease_iterations) is not int or result.lease_iterations <= 0:
             raise ValueError("lease_iterations must be a positive integer")
-        if (
-            not isinstance(result.predictor_checkpoint, str)
-            or not result.predictor_checkpoint
-        ):
-            raise ValueError("predictor_checkpoint must be a local safetensors path")
+        if result.oracle_accuracy is None:
+            if (
+                not isinstance(result.predictor_checkpoint, str)
+                or not result.predictor_checkpoint
+            ):
+                raise ValueError("Specify predictor_checkpoint or oracle_accuracy")
+        else:
+            if result.predictor_checkpoint is not None:
+                raise ValueError(
+                    "Specify only one of predictor_checkpoint and oracle_accuracy"
+                )
+            if (
+                isinstance(result.oracle_accuracy, bool)
+                or not isinstance(result.oracle_accuracy, (int, float))
+                or not 0 <= result.oracle_accuracy <= 1
+            ):
+                raise ValueError("oracle_accuracy must be between zero and one")
+            if type(result.oracle_seed) is not int:
+                raise ValueError("oracle_seed must be an integer")
+        if result.oracle_timing not in ("prefill", "arrival"):
+            raise ValueError("oracle_timing must be prefill or arrival")
+        if result.oracle_length_file is not None:
+            if (
+                result.oracle_accuracy is None
+                or not isinstance(result.oracle_length_file, str)
+                or not result.oracle_length_file
+            ):
+                raise ValueError(
+                    "oracle_length_file requires oracle_accuracy and a local path"
+                )
         parallel = config.parallel_config
         if (
             config.scheduler_config.async_scheduling
@@ -127,8 +156,9 @@ def load_length_predictor(
     config: "VllmConfig", device: torch.device
 ) -> LengthPredictor | None:
     predictor_config = LengthPredictorConfig.from_vllm_config(config)
-    if predictor_config is None:
+    if predictor_config is None or predictor_config.oracle_accuracy is not None:
         return None
+    assert predictor_config.predictor_checkpoint is not None
     return LengthPredictor.load(
         predictor_config.predictor_checkpoint,
         config.model_config.get_hidden_size(),

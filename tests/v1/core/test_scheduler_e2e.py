@@ -12,6 +12,41 @@ MODEL = "vllm/tiny-random-LlamaForCausalLM"
 PROMPT = "Hello my name is Robert and I"
 
 
+def test_oracle_scheduler_generates_without_predictor_weights(vllm_runner):
+    """Synthetic ground truth drives leases without loading an MLP checkpoint."""
+    with vllm_runner(
+        MODEL,
+        enforce_eager=True,
+        async_scheduling=False,
+        max_num_seqs=1,
+        max_model_len=128,
+        scheduler_cls="vllm.v1.core.sched.length_aware_scheduler.LengthAwareScheduler",
+        additional_config={
+            "length_aware_scheduler": {
+                "oracle_accuracy": 0.8,
+                "oracle_seed": 6800,
+                "lease_iterations": 2,
+            }
+        },
+    ) as engine:
+        lengths = [24, 4, 12]
+        params = [
+            SamplingParams(
+                temperature=0,
+                ignore_eos=True,
+                max_tokens=length,
+                extra_args={
+                    "length_aware_oracle_length": length,
+                    "length_aware_oracle_key": str(i),
+                },
+            )
+            for i, length in enumerate(lengths)
+        ]
+        outputs = engine.llm.generate([PROMPT] * len(lengths), params, use_tqdm=False)
+        assert [len(output.outputs[0].token_ids) for output in outputs] == lengths
+        assert all(output.outputs[0].finish_reason == "length" for output in outputs)
+
+
 def test_prompt_features_join_generation_without_custom_scheduler(
     tmp_path, vllm_runner
 ):

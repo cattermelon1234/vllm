@@ -5,6 +5,11 @@
 import math
 import time
 
+from vllm.length_aware.oracle import (
+    load_oracle_lengths,
+    predict_oracle_length,
+    prompt_token_key,
+)
 from vllm.v1.core.sched.interface import PauseState
 from vllm.v1.core.sched.output import SchedulerOutput
 from vllm.v1.core.sched.scheduler import Scheduler
@@ -25,6 +30,39 @@ class LengthAwareScheduler(Scheduler):
                 "LengthAwareScheduler requires length_aware_scheduler config"
             )
         self.lease_iterations = config.lease_iterations
+        self.length_prediction_config = config
+        self.oracle_lengths = (
+            load_oracle_lengths(config.oracle_length_file)
+            if config.oracle_length_file is not None
+            else None
+        )
+
+    def _oracle_estimate(self, request: Request) -> int:
+        extra = request.sampling_params.extra_args if request.sampling_params else None
+        extra = extra or {}
+        if self.oracle_lengths is not None:
+            if request.prompt_token_ids is None:
+                raise ValueError("Oracle replay requires prompt token IDs")
+            key = prompt_token_key(request.prompt_token_ids)
+            if key not in self.oracle_lengths:
+                raise ValueError(
+                    "Prompt missing from oracle lookup; check dataset and tokenizer"
+                )
+            length = self.oracle_lengths[key]
+        else:
+            length = extra.get("length_aware_oracle_length")
+            key = extra.get("length_aware_oracle_key")
+        if type(length) is not int or not 0 < length <= request.max_tokens:
+            raise ValueError(
+                "Oracle requests require length_aware_oracle_length in [1, max_tokens]"
+            )
+        if not isinstance(key, str):
+            raise ValueError("Oracle requests require a stable length_aware_oracle_key")
+        config = self.length_prediction_config
+        assert config.oracle_accuracy is not None
+        return predict_oracle_length(
+            length, key, config.oracle_accuracy, config.oracle_seed
+        )
 
     @staticmethod
     def _score(request: Request) -> tuple[int, float, str]:
@@ -35,6 +73,10 @@ class LengthAwareScheduler(Scheduler):
     def add_request(self, request: Request) -> None:
         if request.resumable or request.mm_features or request.lora_request:
             raise ValueError("Length-aware scheduling requires plain text requests")
+        if self.length_prediction_config.oracle_accuracy is not None:
+            estimate = self._oracle_estimate(request)
+            if self.length_prediction_config.oracle_timing == "arrival":
+                request.predicted_total_output_tokens = estimate
         super().add_request(request)
 
     def _preempt_request(self, request, timestamp, drop_stale_output=False):
@@ -128,6 +170,13 @@ class LengthAwareScheduler(Scheduler):
             model_runner_output.req_ids, model_runner_output.sampled_token_ids
         ):
             request = self.requests.get(req_id)
+            if (
+                request is not None
+                and tokens
+                and request.predicted_total_output_tokens is None
+                and self.length_prediction_config.oracle_accuracy is not None
+            ):
+                request.predicted_total_output_tokens = self._oracle_estimate(request)
             if request is not None and req_id in decode_ids and tokens:
                 request.lease_decode_steps += 1
         return super().update_from_output(scheduler_output, model_runner_output)

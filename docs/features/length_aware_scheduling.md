@@ -1,5 +1,61 @@
 # Length-aware lease scheduling
 
+## Oracle benchmarks without trained weights
+
+To evaluate the scheduler before training an MLP, replace `predictor_checkpoint`
+with `oracle_accuracy` in `additional_config.length_aware_scheduler`. Set
+`oracle_seed` for reproducible per-request errors. With probability
+`oracle_accuracy`, the estimate equals the supplied true output length;
+otherwise it is half (rounded upward) or twice that length. Incorrect estimates
+are not clamped to `max_tokens`: on synthetic fixed-length requests, such a clamp
+would turn overestimates into correct guesses. A one-token request is overestimated
+on every miss so that a miss cannot round back to the truth.
+
+Supply `length_aware_oracle_length` and a stable `length_aware_oracle_key` through
+`SamplingParams.extra_args`. These are benchmark inputs, not lengths inferred
+from prompts. `oracle_timing="prefill"` (the default) reveals an estimate on the
+first sampled output, matching the MLP's availability. `oracle_timing="arrival"`
+reveals it before admission and measures a different, more informed policy.
+Estimates stay fixed across preemption; overrun re-prediction is not implemented.
+
+Run a controlled GPU experiment from the checkout root:
+
+```bash
+.venv/bin/python -m benchmarks.benchmark_length_aware \
+  --model lmsys/vicuna-13b-v1.5 \
+  --scheduler fcfs --output /data/oracle-fcfs.json
+
+.venv/bin/python -m benchmarks.benchmark_length_aware \
+  --model lmsys/vicuna-13b-v1.5 \
+  --scheduler lease --oracle-accuracy 0.8 --lease-iterations 8 \
+  --output /data/oracle-80.json
+```
+
+Repeat with accuracies `1.0` and `0.5`, keeping other settings and seeds identical.
+Use `--revision` to pin the model and `--tensor-parallel-size` for multiple GPUs.
+The benchmark enforces known output lengths with `ignore_eos=True` and per-request
+`max_tokens`, validates actual completion lengths, and excludes model loading and
+an initial warmup from timing. It disables feature collection and prefix caching.
+It measures scheduler behavior under synthetic token workloads, not response
+quality or the accuracy of a real length predictor. No prompt dataset is needed.
+
+Requests arrive at engine-step boundaries. `--arrival-interval-steps 1` adds one
+per step; `0` queues all requests initially. These are controlled, step-based
+arrivals, not a fixed requests-per-second serving load. GPU results report
+completion latency, TTFT, output throughput, and preemptions when available.
+Results include true lengths, oracle estimates, and realized exact-match accuracy;
+the latter can differ from the configured probability for a finite workload.
+
+For a CPU-only policy simulation, append `--simulate` and use a small model's
+configuration, such as `--model vllm/tiny-random-LlamaForCausalLM`. This executes
+the real scheduler and KV allocation logic with synthetic token outputs, without
+loading weights. Results are in scheduling steps and include recomputed-token
+counts. They do not measure GPU latency or throughput. The simulated one-layer KV
+layout is not a physical Vicuna memory model. Compare modes separately and vary
+`--seed` to assess workload sensitivity. Increase `--num-requests` for larger runs.
+
+## Trained predictor
+
 The experimental `LengthAwareScheduler` prefers requests with shorter predicted
 remaining output, while granting each admitted request a lease of eight completed
 decode iterations by default. Enable it explicitly with a trained predictor:

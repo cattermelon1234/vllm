@@ -9,8 +9,21 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
+from vllm.length_aware.oracle import predict_oracle_length
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 from vllm.v1.worker.length_predictor import LengthPredictor
+
+
+@pytest.mark.parametrize("length", [1, 17, 256])
+def test_oracle_accuracy_endpoints_and_reproducible_errors(length):
+    """A miss remains a miss even when ground truth equals the generation cap."""
+    for i in range(64):
+        key = f"request-{i}"
+        assert predict_oracle_length(length, key, 1.0, 6800) == length
+        estimate = predict_oracle_length(length, key, 0.0, 6800)
+        assert estimate != length
+        assert 1 <= estimate <= 2 * length
+        assert estimate == predict_oracle_length(length, key, 0.0, 6800)
 
 
 def test_checkpoint_predicts_total_tokens(tmp_path):

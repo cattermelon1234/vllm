@@ -10067,3 +10067,66 @@ def test_length_aware_lease_protects_decode_then_reconsiders(replacement):
         complete(output, {incumbent.request_id: 1.0})
         assert incumbent.predicted_total_output_tokens == 16
         assert incumbent.lease_decode_steps == 0
+
+
+@pytest.mark.parametrize("timing", ["prefill", "arrival"])
+def test_oracle_prediction_timing_and_lease_replacement(timing):
+    """An oracle needs no checkpoint and respects the same decode service lease."""
+    from vllm.v1.worker.length_predictor import load_length_predictor
+
+    scheduler = create_scheduler(
+        model="vllm/tiny-random-LlamaForCausalLM",
+        max_num_seqs=1,
+        scheduler_cls=LengthAwareScheduler,
+        additional_config={
+            "length_aware_scheduler": {
+                "lease_iterations": 2,
+                "oracle_accuracy": 1.0,
+                "oracle_timing": timing,
+            }
+        },
+    )
+    assert load_length_predictor(scheduler.vllm_config, torch.device("cpu")) is None
+    requests = []
+    for key, length in (("long", 24), ("short", 2)):
+        request = Request(
+            key,
+            [1, 2, 3, 4],
+            SamplingParams(
+                max_tokens=length,
+                ignore_eos=True,
+                extra_args={
+                    "length_aware_oracle_length": length,
+                    "length_aware_oracle_key": key,
+                },
+            ),
+            None,
+        )
+        requests.append(request)
+    long, short = requests
+    scheduler.add_request(long)
+    assert long.predicted_total_output_tokens == (24 if timing == "arrival" else None)
+    prefill = scheduler.schedule()
+    scheduler.update_from_output(
+        prefill,
+        ModelRunnerOutput(
+            req_ids=["long"],
+            sampled_token_ids=[[42]],
+        ),
+    )
+    assert long.predicted_total_output_tokens == 24
+    assert long.lease_decode_steps == 0
+    scheduler.add_request(short)
+    for _ in range(2):
+        output = scheduler.schedule()
+        assert list(output.num_scheduled_tokens) == ["long"]
+        scheduler.update_from_output(
+            output,
+            ModelRunnerOutput(
+                req_ids=["long"],
+                sampled_token_ids=[[42]],
+            ),
+        )
+    replacement = scheduler.schedule()
+    assert list(replacement.num_scheduled_tokens) == ["short"]
+    assert replacement.preempted_req_ids == {"long"}
