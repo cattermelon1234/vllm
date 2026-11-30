@@ -238,3 +238,17 @@ class CachedHfTokenizer(TokenizerLike):
             tokenizer.add_special_tokens(special_tokens_map)
 
         return get_cached_tokenizer(tokenizer)
+
+
+class CachedSlowHfTokenizer(CachedHfTokenizer):
+    """Python (SentencePiece) tokenizer with legacy Llama spacing.
+
+    Reproduces `AutoTokenizer.from_pretrained(use_fast=False, legacy=True)`,
+    whose token IDs can differ from the fast tokenizer after special tokens.
+    """
+
+    @classmethod
+    def from_pretrained(cls, path_or_repo_id, *args, **kwargs) -> HfTokenizer:
+        kwargs.setdefault("use_fast", False)
+        kwargs.setdefault("legacy", True)
+        return super().from_pretrained(path_or_repo_id, *args, **kwargs)

@@ -53,6 +53,7 @@ _VLLM_TOKENIZERS = {
     "deepseek_v4": ("deepseek_v4", "DeepseekV4Tokenizer"),
     "deepseek_v41": ("deepseek_v41", "DeepseekV41Tokenizer"),
     "hf": ("hf", "CachedHfTokenizer"),
+    "slow": ("hf", "CachedSlowHfTokenizer"),
     "glm5_next": ("hf", "CachedHfTokenizer"),
     "hy_v4": ("hf", "CachedHfTokenizer"),
     "kimi_audio": ("kimi_audio", "KimiAudioTokenizer"),
@@ -166,7 +167,7 @@ def resolve_tokenizer_args(
     if tokenizer_mode == "auto":
         tokenizer_mode = "hf"
 
-    if tokenizer_mode == "hf":
+    if tokenizer_mode in ("hf", "slow"):
         if kwargs.pop("mistral_format", False):
             raise ValueError(
                 "mistral_format=True is not supported with tokenizer_mode='hf'"
@@ -248,7 +249,10 @@ def get_tokenizer(
     # HF-backed tokenizers must receive the HF config. In a dual-format Mistral
     # repository, auto detection intentionally prefers params.json, but passing
     # that generic config to AutoTokenizer can select the wrong tokenizer class.
-    config_format = "hf" if tokenizer_cls_ is CachedHfTokenizer else "auto"
+    is_hf_tokenizer = isinstance(tokenizer_cls_, type) and issubclass(
+        tokenizer_cls_, CachedHfTokenizer
+    )
+    config_format = "hf" if is_hf_tokenizer else "auto"
     config = None
     with contextlib.suppress(ValueError, OSError):
         config = get_config(
@@ -272,7 +276,11 @@ def get_tokenizer(
         )
         tokenizer_cls_ = TokenizersBackend
 
-    if config is not None and tokenizer_cls_ is CachedHfTokenizer:
+    if (
+        config is not None
+        and isinstance(tokenizer_cls_, type)
+        and issubclass(tokenizer_cls_, CachedHfTokenizer)
+    ):
         if not envs.VLLM_USE_MODELSCOPE and str(tokenizer_name) != requested_name:
             # AutoTokenizer selects some tokenizer classes by Hub ID
             config = copy(config)
@@ -284,7 +292,7 @@ def get_tokenizer(
 
     tokenizer = tokenizer_cls_.from_pretrained(tokenizer_name, *args, **kwargs)
     # Report the Hub ID rather than the local snapshot it was loaded from
-    if tokenizer_mode == "hf" and not envs.VLLM_USE_MODELSCOPE:
+    if tokenizer_mode in ("hf", "slow") and not envs.VLLM_USE_MODELSCOPE:
         cast(HfTokenizer, tokenizer).name_or_path = requested_name
     if model_type in _MODEL_TYPES_WITH_INCORRECT_TOKENIZER_CLASS:
         from vllm.tokenizers.hf import get_cached_tokenizer

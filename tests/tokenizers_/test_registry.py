@@ -169,6 +169,38 @@ def test_cached_tokenizer_from_config_registers_local_config(tmp_path: Path):
             CONFIG_MAPPING._extra_content["qwen3_5_moe"] = registered_config
 
 
+def test_slow_mode_loads_legacy_python_tokenizer(tmp_path: Path):
+    """`slow` must match `use_fast=False, legacy=True` exports token for token."""
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "llama"}))
+    calls = []
+
+    def fake_from_pretrained(path_or_repo_id, *args, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(is_fast=False)
+
+    cached_get_tokenizer.cache_clear()
+    cached_resolve_tokenizer_args.cache_clear()
+    try:
+        with (
+            patch(
+                "vllm.tokenizers.hf.AutoTokenizer.from_pretrained",
+                side_effect=fake_from_pretrained,
+            ),
+            patch(
+                "vllm.tokenizers.hf.get_cached_tokenizer",
+                side_effect=lambda tokenizer: tokenizer,
+            ),
+        ):
+            get_tokenizer(str(tmp_path), tokenizer_mode="slow")
+    finally:
+        cached_get_tokenizer.cache_clear()
+        cached_resolve_tokenizer_args.cache_clear()
+    (kwargs,) = calls
+    assert kwargs["use_fast"] is False
+    assert kwargs["legacy"] is True
+    assert kwargs["config"].model_type == "llama"
+
+
 def test_hub_id_tokenizer_class_survives_local_snapshot():
     # Transformers picks TokenizersBackend for this checkpoint by its Hub ID;
     # the class declared on the Hub (LlamaTokenizerFast) drops every space

@@ -98,6 +98,7 @@ ConvertOption = Literal["auto", ConvertType]
 TokenizerMode = Literal[
     "auto",
     "hf",
+    "slow",
     "glm5_next",
     "alpamayo2_super",
     "hy_v4",
