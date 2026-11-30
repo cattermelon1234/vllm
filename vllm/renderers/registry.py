@@ -27,6 +27,7 @@ _VLLM_RENDERERS = {
     "deepseek_v41": ("deepseek_v4", "DeepseekV41Renderer"),
     "glm5_next": ("hf", "HfRenderer"),
     "hf": ("hf", "HfRenderer"),
+    "slow": ("hf", "HfRenderer"),
     "inkling": ("inkling", "InklingRenderer"),
     "hy_v4": ("hy_v4", "HYV4Renderer"),
     "kimi_audio": ("hf", "HfRenderer"),

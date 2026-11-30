@@ -200,6 +200,11 @@ def test_slow_mode_loads_legacy_python_tokenizer(tmp_path: Path):
     assert kwargs["legacy"] is True
     assert kwargs["config"].model_type == "llama"
 
+    from vllm.renderers.hf import HfRenderer
+    from vllm.renderers.registry import RENDERER_REGISTRY
+
+    assert RENDERER_REGISTRY.load_renderer_cls("slow") is HfRenderer
+
 
 def test_hub_id_tokenizer_class_survives_local_snapshot():
     # Transformers picks TokenizersBackend for this checkpoint by its Hub ID;
