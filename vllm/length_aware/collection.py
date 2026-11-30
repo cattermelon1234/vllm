@@ -92,6 +92,10 @@ class PromptFeatureCollector:
         for request in output.scheduled_new_reqs:
             if request.req_id in self._requests:
                 continue
+            params = request.sampling_params
+            extra = params.extra_args if params is not None else None
+            if not extra or "length_aware_example_id" not in extra:
+                continue
             if (
                 request.prompt_token_ids is None
                 or request.prompt_embeds is not None
@@ -99,9 +103,7 @@ class PromptFeatureCollector:
                 or request.lora_request is not None
             ):
                 raise ValueError("Feature collection requires plain text token prompts")
-            params = request.sampling_params
-            extra = params.extra_args if params is not None else None
-            example_id = (extra or {}).get("length_aware_example_id", request.req_id)
+            example_id = extra["length_aware_example_id"]
             if not isinstance(example_id, str) or not 0 < len(example_id) <= 256:
                 raise ValueError(
                     "length_aware_example_id must be a string of 1..256 characters"
@@ -115,8 +117,8 @@ class PromptFeatureCollector:
             self._pending.popleft().result()
         selected = []
         for i, req_id in enumerate(batch.req_ids):
-            request = self._requests[req_id]
-            if request.captured:
+            request = self._requests.get(req_id)
+            if request is None or request.captured:
                 continue
             if (
                 batch.num_computed_tokens_np[i] != 0

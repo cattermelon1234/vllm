@@ -48,7 +48,12 @@ def test_prompt_features_join_generation_without_custom_scheduler(
             )
             for key in ("first", "second")
         ]
-        outputs = engine.llm.generate([PROMPT, "A tree"], params, use_tqdm=False)
+        params.append(SamplingParams(temperature=0, max_tokens=4, ignore_eos=True))
+        outputs = engine.llm.generate(
+            [PROMPT, "A tree", "Unmarked request"], params, use_tqdm=False
+        )
+        assert len(outputs) == 3
+        assert len(outputs[2].outputs[0].token_ids) == 4
         engine.collective_rpc("flush_length_features")
         rows = {
             row["example_id"]: row

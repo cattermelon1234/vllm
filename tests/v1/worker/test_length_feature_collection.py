@@ -17,12 +17,13 @@ from vllm.v1.request import Request
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 
 
-def prefill(req_id="internal", example_id="example"):
+def prefill(req_id="internal", example_id="example", *, marked=True):
     request = Request(
         req_id,
         list(range(10)),
         SamplingParams(
-            max_tokens=4, extra_args={"length_aware_example_id": example_id}
+            max_tokens=4,
+            extra_args={"length_aware_example_id": example_id} if marked else None,
         ),
         pooling_params=None,
     )
@@ -33,6 +34,33 @@ def prefill(req_id="internal", example_id="example"):
         req_ids=[req_id],
     )
     return output, batch
+
+
+def test_collection_ignores_warmup_and_other_unmarked_requests(tmp_path):
+    """Only explicitly marked dataset examples may create feature records."""
+    collector = PromptFeatureCollector(CollectionConfig(str(tmp_path / "features")))
+    try:
+        for req_id in ("_warmup_0_", "_v2_mixed_warmup_prefill_0_", "ordinary"):
+            output, batch = prefill(req_id=req_id, marked=False)
+            collector.begin_step(output)
+            collector.capture(torch.ones(10, 4), batch)
+        collector.flush()
+        assert not (collector.output_dir / "index.jsonl").exists()
+        assert not list(collector.output_dir.glob("*.safetensors"))
+
+        output, batch = prefill()
+        collector.begin_step(output)
+        collector.capture(torch.full((10, 4), 7.0), batch)
+        collector.flush()
+        rows = [
+            json.loads(line)
+            for line in (collector.output_dir / "index.jsonl").read_text().splitlines()
+        ]
+        assert [row["example_id"] for row in rows] == ["example"]
+        data = load_file(str(collector.output_dir / rows[0]["feature_shard"]))
+        assert torch.equal(data["last_token"], torch.full((1, 4), 7.0).half())
+    finally:
+        collector.close()
 
 
 def test_collection_preserves_features_and_request_lifetimes(tmp_path):

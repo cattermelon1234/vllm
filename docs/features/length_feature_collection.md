@@ -73,7 +73,8 @@ and training are not implemented.
 Pass `additional_config={"length_feature_collection": {"output_dir": "/data/new-features"}}`
 to `LLM`. Add `include_all_tokens: true` to save token matrices. Pass
 `length_aware_example_id` through `SamplingParams.extra_args` to associate features
-with your own examples. Without it, index entries use internal vLLM request IDs.
+with your own examples. Capture requires this explicit marker; unmarked requests,
+including internal engine warmup requests, are ignored.
 
 Set `worker_extension_cls="vllm.length_aware.collection.CollectionWorkerExtension"`
 and call `llm.collective_rpc("flush_length_features")` after generation, before
