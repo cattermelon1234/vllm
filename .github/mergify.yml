@@ -27,31 +27,6 @@ pull_request_rules:
     comment:
       message: "Recipe preview: https://vllm-recipes-git-preview-vllm-pr-{{number}}-inferact-inc.vercel.app"
 
-- name: comment-pre-commit-failure
-  description: Comment on PR when pre-commit check fails
-  conditions:
-    - check-failure=pre-commit
-    - -check-cancelled=pre-commit
-    - -closed
-    - -draft
-    - or:
-      - label=ready
-      - label=verified
-  actions:
-    comment:
-      message: |
-        Hi @{{author}}, the pre-commit checks have failed. Please run:
-
-        ```bash 
-        uv pip install pre-commit>=4.5.1
-        pre-commit install
-        pre-commit run --all-files
-        ```
-
-        Then, commit the changes and push to your branch.
-
-        For future commits, `pre-commit` will run automatically on changed files before each commit.
-
 - name: comment-dco-failure
   description: Comment on PR when DCO check fails
   conditions:

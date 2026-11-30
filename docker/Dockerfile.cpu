@@ -434,8 +434,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
             --extra-index-url ${PYTORCH_CPU_INDEX_BASE_URL}/nightly/cpu; \
     else \
         uv pip install -r requirements/test/cpu.txt --torch-backend cpu; \
-    fi && \
-    pre-commit install --hook-type pre-commit --hook-type commit-msg
+    fi
 
 ENTRYPOINT ["bash"]
 

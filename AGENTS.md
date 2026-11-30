@@ -56,9 +56,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 uv venv --python 3.14
 source .venv/bin/activate
 
-# Always make sure `pre-commit` and its hooks are installed:
+# Install optional manual lint tools:
 uv pip install -r requirements/lint.txt
-pre-commit install
 ```
 
 ### Installing dependencies
@@ -111,20 +110,15 @@ For model-specific requirements, see
 > Requires [Environment setup](#environment-setup).
 
 ```bash
-# Run all pre-commit hooks on staged files:
-pre-commit run
-
-# Run on all files:
-pre-commit run --all-files
-
-# Run a specific hook:
-pre-commit run ruff-check --all-files
+# Run lint checks manually on the files you changed:
+.venv/bin/ruff check path/to/changed_file.py
+.venv/bin/ruff format --check path/to/changed_file.py
 ```
 
-The line length limit for Python code is 88 characters. If you are not sure, use pre-commit to check.
+The line length limit for Python code is 88 characters. Use Ruff to check it.
 
 Use [Google-style docstrings](https://google.github.io/styleguide/pyguide.html#38-comments-and-docstrings) (`Args:`/`Returns:`/`Raises:` sections), not reStructuredText/Sphinx fields (`:param:`, `:return:`, `:rtype:`).
-Docstrings render as Markdown: write code in single backticks, not double backticks or Sphinx roles like `:class:`, and wrap shapes and indexing like `[block][2][16]` in backticks so mkdocs does not read them as cross-references (the `check-docstring-style` hook enforces this).
+Docstrings render as Markdown: write code in single backticks, not double backticks or Sphinx roles like `:class:`, and wrap shapes and indexing like `[block][2][16]` in backticks so mkdocs does not read them as cross-references.
 
 ### Coding style guidelines
 

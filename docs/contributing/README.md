@@ -81,14 +81,14 @@ For JIT kernel warmup conventions, see [JIT Kernel Warmup](./jit_kernel_warmup.m
 
 ### Linting
 
-vLLM uses `pre-commit` to lint and format the codebase. See <https://pre-commit.com/#usage> if `pre-commit` is new to you. Setting up `pre-commit` is as easy as:
+This fork does not install automatic commit hooks or run the pre-commit CI suite.
+Linting and formatting can be run manually:
 
 ```bash
-uv pip install pre-commit>=4.5.1
-pre-commit install
+uv pip install -r requirements/lint.txt
+.venv/bin/ruff check path/to/changed_file.py
+.venv/bin/ruff format --check path/to/changed_file.py
 ```
-
-vLLM's `pre-commit` hooks will now run automatically every time you commit.
 
 For package archive hashes, compiled requirements, and GitHub Actions commit
 pins, see [Dependency Hash Pinning](ci/dependency_hashes.md).
@@ -97,21 +97,6 @@ When running ShellCheck or markdownlint directly, or configuring an editor
 integration, use the configuration files in `tools/pre_commit/`:
 `--rcfile=tools/pre_commit/.shellcheckrc` for ShellCheck and
 `--config tools/pre_commit/.markdownlint.yaml` for markdownlint-cli2.
-
-!!! tip "Tips"
-    You can manually run the `pre-commit` hooks using:
-
-    ```bash
-    pre-commit run     # runs on staged files
-    pre-commit run -a  # runs on all files (short for --all-files)
-    ```
-
-    Hook revisions in `.pre-commit-config.yaml` are pinned to commit SHAs. To bump them, use:
-
-    ```bash
-    pre-commit autoupdate --freeze               # bumps all hooks
-    pre-commit autoupdate --freeze --repo <url>  # bumps one hook
-    ```
 
 ### Documentation
 
@@ -138,7 +123,7 @@ API_AUTONAV_EXCLUDE=vllm mkdocs serve  # API ref off (~15 seconds)
 Once you see a `Serving on http://<address>:<port>/` line in the logs, the live preview is ready!
 Open that address in your browser to see it — `http://127.0.0.1:8000/` by default, or whichever host/port you passed to `-a`.
 
-On pull requests, Read the Docs builds a documentation preview only if the PR changes files that affect the docs (e.g. `docs/`, `examples/` or `mkdocs.yaml`) and the `pre-commit` checks have not failed.
+On upstream pull requests, Read the Docs builds a documentation preview only if the PR changes files that affect the docs (e.g. `docs/`, `examples/` or `mkdocs.yaml`).
 Changes to `vllm/` alone do not trigger a build, so if your PR changes the API or CLI reference, add the `build-docs` label to force one.
 
 For additional features and advanced configurations, refer to the:

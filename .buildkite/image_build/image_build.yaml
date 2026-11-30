@@ -31,9 +31,7 @@ steps:
     # triggering vLLM's GPU-requiring config-init path. The opt-in
     # `vllm-openai-nonroot` target adds only `USER vllm`, `WORKDIR
     # /home/vllm`, and an `ENTRYPOINT` override on top of these invariants;
-    # its build correctness is reviewed at the Dockerfile level. Wrapper
-    # logic is covered separately by the pre-commit hook
-    # `test-nonroot-entrypoint` (see .pre-commit-config.yaml).
+    # its build correctness is reviewed at the Dockerfile level.
     - |
       docker run --rm --user 2000:0 --entrypoint /bin/sh "$IMAGE_TAG" -ec '
         if ! getent passwd 2000 | grep -q ^vllm:; then

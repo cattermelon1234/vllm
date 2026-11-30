@@ -176,7 +176,6 @@ mkdocs.yaml @hmellor
 
 # Linting
 /tools/pre_commit/.markdownlint.yaml @hmellor
-.pre-commit-config.yaml @hmellor
 /tools/pre_commit @hmellor
 /tools/pre_commit/*_allowlist.txt
 
