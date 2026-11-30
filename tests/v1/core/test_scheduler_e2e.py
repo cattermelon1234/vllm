@@ -113,8 +113,9 @@ def test_prompt_features_join_generation_without_custom_scheduler(
 @pytest.mark.parametrize(
     "tensor_parallel_size", [int(os.environ.get("VLLM_TEST_LENGTH_AWARE_TP", "1"))]
 )
+@pytest.mark.parametrize("checkpoint_output_layer", [2, 3])
 def test_length_aware_scheduler_generates_with_loaded_predictor(
-    tmp_path, tensor_parallel_size, vllm_runner
+    tmp_path, tensor_parallel_size, checkpoint_output_layer, vllm_runner
 ):
     """Exercise real weights, feedback, lease replacement, and resume via LLM."""
     import torch
@@ -128,15 +129,23 @@ def test_length_aware_scheduler_generates_with_loaded_predictor(
     with torch.no_grad():
         for parameter in predictor.parameters():
             parameter.zero_()
-        predictor.layers[2].bias.fill_(8)
+        predictor.layers[-1].bias.fill_(8)
     path = str(tmp_path / "length.safetensors")
+    output_layer = len(predictor.layers) - 1
+    weights = {
+        key.replace(
+            f"layers.{output_layer}.", f"layers.{checkpoint_output_layer}."
+        ): value
+        for key, value in predictor.state_dict().items()
+    }
     save_file(
-        predictor.state_dict(),
+        weights,
         path,
         metadata={
             "contract_version": "1",
             "hidden_size": str(hidden_size),
             "mlp_hidden_size": "2",
+            "dropout": "0.25",
         },
     )
     with vllm_runner(

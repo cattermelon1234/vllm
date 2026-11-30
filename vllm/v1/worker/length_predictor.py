@@ -90,11 +90,12 @@ class LengthPredictorConfig:
 class LengthPredictor(nn.Module):
     """Predict total output tokens from the last normalized prompt hidden state."""
 
-    def __init__(self, hidden_size: int, mlp_hidden_size: int):
+    def __init__(self, hidden_size: int, mlp_hidden_size: int, dropout: float = 0.25):
         super().__init__()
         self.layers = nn.Sequential(
             nn.Linear(hidden_size, mlp_hidden_size),
             nn.ReLU(),
+            nn.Dropout(dropout),
             nn.Linear(mlp_hidden_size, 1),
         )
         self.predicted_req_ids: set[str] = set()
@@ -115,19 +116,31 @@ class LengthPredictor(nn.Module):
             width = int(metadata.get("mlp_hidden_size", "0"))
             if not 0 < width <= hidden_size:
                 raise ValueError("mlp_hidden_size must be between 1 and hidden_size")
+            dropout = float(metadata.get("dropout", "0.25"))
+            if not 0 <= dropout <= 1:
+                raise ValueError(
+                    "Length predictor dropout must be between zero and one"
+                )
+            keys = set(checkpoint.keys())
+            output_layer = 3 if "layers.3.weight" in keys else 2
             expected = {
                 "layers.0.weight": [width, hidden_size],
                 "layers.0.bias": [width],
-                "layers.2.weight": [1, width],
-                "layers.2.bias": [1],
+                f"layers.{output_layer}.weight": [1, width],
+                f"layers.{output_layer}.bias": [1],
             }
-            if set(checkpoint.keys()) != set(expected):
+            if keys != set(expected):
                 raise ValueError("Unexpected length predictor checkpoint keys")
             for key, shape in expected.items():
                 if checkpoint.get_slice(key).get_shape() != shape:
                     raise ValueError(f"Invalid length predictor tensor shape: {key}")
-        predictor = cls(hidden_size, width).float()
-        predictor.load_state_dict(load_file(path), strict=True)
+        state = load_file(path)
+        if output_layer == 2:
+            # Earlier exports omitted the parameter-free dropout layer.
+            for parameter in ("weight", "bias"):
+                state[f"layers.3.{parameter}"] = state.pop(f"layers.2.{parameter}")
+        predictor = cls(hidden_size, width, dropout).float()
+        predictor.load_state_dict(state, strict=True)
         return predictor.to(device).eval().requires_grad_(False)
 
     @torch.inference_mode()

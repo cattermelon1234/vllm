@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 from safetensors.torch import save_file
+from torch import nn
 
 from vllm.length_aware.oracle import predict_oracle_length
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
@@ -31,7 +32,7 @@ def test_checkpoint_predicts_total_tokens(tmp_path):
     with torch.no_grad():
         for parameter in predictor.parameters():
             parameter.zero_()
-        predictor.layers[2].bias.fill_(12)
+        predictor.layers[-1].bias.fill_(12)
     path = str(tmp_path / "predictor.safetensors")
     save_file(
         predictor.state_dict(),
@@ -58,6 +59,42 @@ def test_checkpoint_rejects_wrong_shapes_before_loading(tmp_path):
         LengthPredictor.load(path, 4, torch.device("cpu"))
 
 
+@pytest.mark.parametrize("output_layer", [2, 3])
+def test_training_mlp_checkpoint_predictions_match(tmp_path, output_layer):
+    """Both checkpoint layouts preserve trained weights and disable dropout."""
+    head = nn.Sequential(
+        nn.Linear(4, 2), nn.ReLU(), nn.Dropout(0.25), nn.Linear(2, 1)
+    ).eval()
+    with torch.no_grad():
+        head[0].weight.copy_(torch.tensor([[1, -2, 3, -4], [-1, 2, -3, 4]]))
+        head[0].bias.copy_(torch.tensor([0.5, -0.5]))
+        head[3].weight.copy_(torch.tensor([[2.0, -3.0]]))
+        head[3].bias.fill_(7)
+    weights = {
+        f"layers.{key}".replace("layers.3.", f"layers.{output_layer}."): value
+        for key, value in head.state_dict().items()
+    }
+    path = str(tmp_path / "trained.safetensors")
+    save_file(
+        weights,
+        path,
+        metadata={
+            "contract_version": "1",
+            "hidden_size": "4",
+            "mlp_hidden_size": "2",
+            "dropout": "0.25",
+        },
+    )
+    loaded = LengthPredictor.load(path, 4, torch.device("cpu"))
+    inputs = torch.tensor([[1, 2, 3, 4], [4, 3, 2, 1], [-1, -2, -3, -4]])
+    expected = head(inputs.float()).squeeze(-1)
+    assert isinstance(loaded.layers[2], nn.Dropout)
+    assert loaded.layers[2].p == 0.25
+    assert not loaded.layers[2].training
+    for _ in range(2):
+        assert torch.equal(loaded(inputs.half()), expected)
+
+
 def test_prompt_end_selection_preserves_request_identity_and_skips_recomputation():
     """Only completed prompts predict, using request slots rather than batch order."""
     predictor = LengthPredictor(4, 1).eval()
@@ -65,7 +102,7 @@ def test_prompt_end_selection_preserves_request_identity_and_skips_recomputation
         for parameter in predictor.parameters():
             parameter.zero_()
         predictor.layers[0].weight[0, 0] = 1
-        predictor.layers[2].weight[0, 0] = 1
+        predictor.layers[-1].weight[0, 0] = 1
     batch = InputBatch.make_dummy(2, 4, InputBuffers(2, 4, torch.device("cpu")))
     batch = replace(
         batch,

@@ -94,8 +94,10 @@ workload before deploying.
 
 Supply a local safetensors file trained for the exact model and hidden-state
 contract. Training and trained weights are not included. The MLP is
-`Linear(hidden_size, mlp_hidden_size)`, ReLU, then `Linear(mlp_hidden_size, 1)`,
-with biases and FP32 arithmetic. Width must be between 1 and `hidden_size`.
+`Linear(hidden_size, mlp_hidden_size)`, ReLU, `Dropout(0.25)`, then
+`Linear(mlp_hidden_size, 1)`, with biases and FP32 arithmetic. Width must be
+between 1 and `hidden_size`. Loading moves the head to the worker device, disables
+gradients, and selects evaluation mode, so dropout is disabled during serving.
 
 The input is the final normalized hidden state of the last original prompt token.
 The target is total generated-token count, excluding the prompt. Prediction runs
@@ -111,8 +113,15 @@ The checkpoint must contain string metadata `contract_version="1"`,
 | --- | --- |
 | `layers.0.weight` | `(mlp_hidden_size, hidden_size)` |
 | `layers.0.bias` | `(mlp_hidden_size,)` |
-| `layers.2.weight` | `(1, mlp_hidden_size)` |
-| `layers.2.bias` | `(1,)` |
+| `layers.3.weight` | `(1, mlp_hidden_size)` |
+| `layers.3.bias` | `(1,)` |
+
+Optional string metadata `dropout` records the training probability and defaults
+to `"0.25"`. Earlier contract-version-1 checkpoints using `layers.2.weight` and
+`layers.2.bias` remain supported: the loader maps those tensors to layer 3.
+Dropout has no weights, and this mapping preserves evaluation predictions.
+Feature and target normalization must already be folded into the exported
+weights; the loader does not apply additional normalization.
 
 Missing or incompatible checkpoints fail startup. Evaluate predictor error,
 TTFT, completion latency, throughput, preemptions, recomputed tokens, and output
