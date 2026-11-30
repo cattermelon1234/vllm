@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Shortest predicted remaining output scheduling with decode service leases."""
 
+import json
 import math
 import time
 
@@ -34,6 +35,12 @@ class LengthAwareScheduler(Scheduler):
         self.oracle_lengths = (
             load_oracle_lengths(config.oracle_length_file)
             if config.oracle_length_file is not None
+            else None
+        )
+        self.raw_predictions: dict[str, float] = {}
+        self.prediction_log = (
+            open(config.prediction_log_file, "a", buffering=1)  # noqa: SIM115
+            if config.prediction_log_file is not None
             else None
         )
 
@@ -78,6 +85,22 @@ class LengthAwareScheduler(Scheduler):
             if self.length_prediction_config.oracle_timing == "arrival":
                 request.predicted_total_output_tokens = estimate
         super().add_request(request)
+
+    def _free_request(self, request: Request, delay_free_blocks: bool = False):
+        raw = self.raw_predictions.pop(request.request_id, None)
+        if self.prediction_log is not None and request.prompt_token_ids is not None:
+            reason = request.get_finished_reason()
+            record = {
+                "prompt_key": prompt_token_key(request.prompt_token_ids),
+                "prompt_tokens": request.num_prompt_tokens,
+                "raw_prediction": raw,
+                "predicted": request.predicted_total_output_tokens,
+                "output_tokens": request.num_output_tokens,
+                "preemptions": request.num_preemptions,
+                "finish_reason": str(reason) if reason is not None else None,
+            }
+            self.prediction_log.write(json.dumps(record) + "\n")
+        return super()._free_request(request, delay_free_blocks)
 
     def _preempt_request(self, request, timestamp, drop_stale_output=False):
         request.lease_decode_steps = 0
@@ -160,6 +183,7 @@ class LengthAwareScheduler(Scheduler):
         for req_id, value in model_runner_output.predicted_total_output_tokens.items():
             request = self.requests.get(req_id)
             if request is not None and request.predicted_total_output_tokens is None:
+                self.raw_predictions[req_id] = value
                 request.predicted_total_output_tokens = (
                     min(request.max_tokens, max(1, math.ceil(value)))
                     if math.isfinite(value)

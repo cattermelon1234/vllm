@@ -123,6 +123,12 @@ Dropout has no weights, and this mapping preserves evaluation predictions.
 Feature and target normalization must already be folded into the exported
 weights; the loader does not apply additional normalization.
 
+To measure served prediction error, set `prediction_log_file` to a local path.
+The scheduler appends one JSON line per finished request with `prompt_key` (the
+SHA-256 of the JSON-encoded prompt token IDs), `raw_prediction`, the clamped
+`predicted` total, actual `output_tokens`, `preemptions`, and `finish_reason`.
+This works with both trained predictors and the oracle.
+
 Missing or incompatible checkpoints fail startup. Evaluate predictor error,
 TTFT, completion latency, throughput, preemptions, recomputed tokens, and output
 quality against the standard scheduler using identical workloads. Eight iterations

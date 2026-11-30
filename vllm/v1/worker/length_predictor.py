@@ -23,6 +23,7 @@ class LengthPredictorConfig:
     oracle_seed: int = 0
     oracle_timing: Literal["prefill", "arrival"] = "prefill"
     oracle_length_file: str | None = None
+    prediction_log_file: str | None = None
 
     @classmethod
     def from_vllm_config(cls, config: "VllmConfig") -> "LengthPredictorConfig | None":
@@ -64,6 +65,11 @@ class LengthPredictorConfig:
                 raise ValueError(
                     "oracle_length_file requires oracle_accuracy and a local path"
                 )
+        if result.prediction_log_file is not None and (
+            not isinstance(result.prediction_log_file, str)
+            or not result.prediction_log_file
+        ):
+            raise ValueError("prediction_log_file must be a local path")
         parallel = config.parallel_config
         if (
             config.scheduler_config.async_scheduling

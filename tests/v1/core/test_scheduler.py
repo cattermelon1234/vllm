@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import dataclasses
+import json
 import random
 from concurrent.futures import Future
 from types import SimpleNamespace
@@ -10067,6 +10068,44 @@ def test_length_aware_lease_protects_decode_then_reconsiders(replacement):
         complete(output, {incumbent.request_id: 1.0})
         assert incumbent.predicted_total_output_tokens == 16
         assert incumbent.lease_decode_steps == 0
+
+
+def test_length_aware_prediction_log_joins_prompt_to_actual_length(tmp_path):
+    """Finished requests record raw/clamped predictions against served lengths."""
+    from vllm.length_aware.oracle import prompt_token_key
+
+    log = tmp_path / "predictions.jsonl"
+    scheduler = create_scheduler(
+        model="vllm/tiny-random-LlamaForCausalLM",
+        scheduler_cls=LengthAwareScheduler,
+        additional_config={
+            "length_aware_scheduler": {
+                "predictor_checkpoint": "unused.safetensors",
+                "prediction_log_file": str(log),
+            }
+        },
+    )
+    (request,) = create_requests(num_requests=1, num_tokens=4, max_tokens=3)
+    scheduler.add_request(request)
+    for prediction in ({request.request_id: 7.4}, {}, {}):
+        output = scheduler.schedule()
+        scheduler.update_from_output(
+            output,
+            ModelRunnerOutput(
+                req_ids=[request.request_id],
+                sampled_token_ids=[[42]],
+                predicted_total_output_tokens=prediction,
+            ),
+        )
+    assert json.loads(log.read_text()) == {
+        "prompt_key": prompt_token_key(request.prompt_token_ids),
+        "prompt_tokens": 4,
+        "raw_prediction": 7.4,
+        "predicted": 3,
+        "output_tokens": 3,
+        "preemptions": 0,
+        "finish_reason": "length",
+    }
 
 
 @pytest.mark.parametrize("timing", ["prefill", "arrival"])
